@@ -18,6 +18,10 @@
 #include <unistd.h>
 #include <vector>
 
+// CMake builds this only when NOT WIN32. Scratch uses mkdtemp and POSIX open.
+static const char * const PINNED_MODEL_URL =
+        "https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf";
+
 // One greedy candidate block across two contiguous TensorRelay stages.
 // The final stage's output at input position i predicts token i+1.
 //
@@ -888,6 +892,7 @@ int main(int argc, char ** argv) {
     if (!read_layout(model_path, lay, err)) {
         return fail_msg(err.c_str());
     }
+    std::fprintf(stdout, "PINNED_MODEL url=%s\n", PINNED_MODEL_URL);
     std::fprintf(stdout, "MODEL arch=%s layers=%u nextn=%u split=%u n_embd=%u\n",
             lay.arch.c_str(), lay.n_main, lay.n_nextn, lay.split, lay.n_embd);
     std::fprintf(stdout, "WIRE %s pos_fill=%s boundary=%s\n",

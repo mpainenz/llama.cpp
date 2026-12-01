@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# Opt-in runner for tests/test-speculative-two-stage-parity.
-# Does not commit the model. Does not write stage files.
+# POSIX opt-in runner for tests/test-speculative-two-stage-parity.
+# The harness is not built on Windows. Does not commit the model.
 #
 # Pinned model:
-#   URL:    https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_0.gguf
+#   URL:    https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf
 #   SHA256: 57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf
 #
 # Reproduction (executor wire, the default):
@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-URL="https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_0.gguf"
+URL="https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf"
 SHA256="57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf"
 
 if [[ $# -lt 1 ]]; then
