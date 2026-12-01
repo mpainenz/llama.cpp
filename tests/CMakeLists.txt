@@ -225,8 +225,30 @@ llama_test(test-jinja NAME test-jinja-py ARGS -py LABEL python)
 llama_build_and_test(test-chat-auto-parser.cpp WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 llama_build_and_test(test-chat-template.cpp)
 llama_build_and_test(test-tensorrelay-chat-options.cpp)
-# Focused harness. Not registered with ctest: it needs a recurrent Qwen GGUF path.
+# Focused harness. Default ctest does not download or run it.
+# Opt in with -DLLAMA_SPECULATIVE_TWO_STAGE_PARITY_MODEL=/path/to/pinned.gguf
+# Pin, SHA256, and the reproduction command: tests/run-speculative-two-stage-parity.sh
 llama_build(test-speculative-two-stage-parity.cpp)
+set(LLAMA_SPECULATIVE_TWO_STAGE_PARITY_MODEL "" CACHE FILEPATH
+    "Pinned Qwen3.5-0.8B-Q4_0.gguf for the opt-in two-stage parity ctest. Empty skips it.")
+if (LLAMA_SPECULATIVE_TWO_STAGE_PARITY_MODEL)
+    add_test(
+        NAME test-speculative-two-stage-parity-model
+        COMMAND ${CMAKE_COMMAND}
+            -DFILE=${LLAMA_SPECULATIVE_TWO_STAGE_PARITY_MODEL}
+            -DHASH=57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/speculative-two-stage-parity-hash.cmake)
+    set_tests_properties(test-speculative-two-stage-parity-model PROPERTIES
+        FIXTURES_SETUP speculative-two-stage-parity-model
+        LABELS speculative-parity)
+    llama_test(
+        test-speculative-two-stage-parity
+        NAME test-speculative-two-stage-parity
+        LABEL speculative-parity
+        ARGS "${LLAMA_SPECULATIVE_TWO_STAGE_PARITY_MODEL}" --wire fp16)
+    set_tests_properties(test-speculative-two-stage-parity PROPERTIES
+        FIXTURES_REQUIRED speculative-two-stage-parity-model)
+endif()
 llama_build_and_test(test-log.cpp)
 llama_build_and_test(
     test-peg-parser.cpp
