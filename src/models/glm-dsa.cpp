@@ -71,6 +71,19 @@ void llama_model_glm_dsa::load_arch_hparams(llama_model_loader & ml) {
     }
     ml.get_key_or_arr(LLM_KV_ATTENTION_INDEXER_TYPES, hparams.is_indexer_full_impl, hparams.n_layer(), false);
 
+    if (tensorrelay_stage) {
+        const uint32_t first = tensorrelay_first_layer;
+        const uint32_t last = tensorrelay_last_layer_exclusive;
+        const uint32_t trunk = hparams.n_layer();
+        if (last > trunk || (first == 0) != tensorrelay_stage_is_first() ||
+                (last == trunk) != tensorrelay_stage_is_final()) {
+            throw std::runtime_error("TensorRelay GLM-DSA stage must cover only ordinary decoder layers");
+        }
+        if (!hparams.is_indexer_full(first)) {
+            throw std::runtime_error("TensorRelay GLM-DSA stage must start at a fresh indexer");
+        }
+    }
+
     switch (hparams.n_layer()) {
         case 78: // GGUF with NextN/MTP metadata: n_layer() excludes the nextn layer
         case 79:
@@ -84,7 +97,8 @@ void llama_model_glm_dsa::load_arch_tensors(llama_model_loader & ml) {
     const int64_t n_expert_shared = hparams.n_expert_shared;
 
     // MTP-only: the GGUF carries only the NextN/MTP block(s) (user split target/draft).
-    const bool mtp_only = (hparams.n_layer_nextn > 0) && (ml.get_weight("blk.0.attn_norm.weight") == nullptr);
+    const bool mtp_only = !tensorrelay_stage && (hparams.n_layer_nextn > 0) &&
+            (ml.get_weight("blk.0.attn_norm.weight") == nullptr);
     // Trunk-only: the GGUF declares MTP layers in metadata but the actual MTP
     // tensors live in a separate file (or were stripped at conversion). Mark
     // MTP tensors NOT_REQUIRED so the trunk loads cleanly.
@@ -149,11 +163,13 @@ void llama_model_glm_dsa::load_arch_tensors(llama_model_loader & ml) {
         layer.ffn_norm = create_tensor(tn(LLM_TENSOR_FFN_NORM, "weight", i), {n_embd}, flags);
 
         // DSA indexer
-        layer.indexer_k_norm   = create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM,   "weight", i), {hparams.indexer_head_size}, flags | TENSOR_NOT_REQUIRED);
+        const int indexer_flags = tensorrelay_stage && i < n_layer && hparams.is_indexer_full(i)
+                ? flags : flags | TENSOR_NOT_REQUIRED;
+        layer.indexer_k_norm   = create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM,   "weight", i), {hparams.indexer_head_size}, indexer_flags);
         layer.indexer_k_norm_b = create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM,   "bias",   i), {hparams.indexer_head_size}, flags | TENSOR_NOT_REQUIRED);
-        layer.indexer_proj     = create_tensor(tn(LLM_TENSOR_INDEXER_PROJ,     "weight", i), {n_embd, hparams.indexer_n_head}, flags | TENSOR_NOT_REQUIRED);
-        layer.indexer_attn_k   = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_K,   "weight", i), {n_embd, hparams.indexer_head_size}, flags | TENSOR_NOT_REQUIRED);
-        layer.indexer_attn_q_b = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_Q_B, "weight", i), {q_lora_rank, hparams.indexer_n_head * hparams.indexer_head_size}, flags | TENSOR_NOT_REQUIRED);
+        layer.indexer_proj     = create_tensor(tn(LLM_TENSOR_INDEXER_PROJ,     "weight", i), {n_embd, hparams.indexer_n_head}, indexer_flags);
+        layer.indexer_attn_k   = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_K,   "weight", i), {n_embd, hparams.indexer_head_size}, indexer_flags);
+        layer.indexer_attn_q_b = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_Q_B, "weight", i), {q_lora_rank, hparams.indexer_n_head * hparams.indexer_head_size}, indexer_flags);
         if (i < (int) hparams.n_layer_dense_lead) {
             layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd,   n_ff}, flags);
             layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {  n_ff, n_embd}, flags);
@@ -238,19 +254,22 @@ llama_model_glm_dsa::graph::graph(const llama_model & model, const llm_graph_par
     ggml_tensor * inpL;
 
     // {n_embd, n_tokens}
-    inpL = build_inp_embd(model.tok_embd);
+    const int first_layer = model.tensorrelay_stage_first_layer();
+    const int last_layer = model.tensorrelay_stage_last_layer(n_layer);
+    const bool final_stage = model.tensorrelay_stage_is_final();
+    inpL = build_inp_embd(model.tensorrelay_stage_is_first() ? model.tok_embd : nullptr);
 
     // inp_pos - contains the positions
     ggml_tensor * inp_pos = build_inp_pos();
 
     llm_graph_input_attn_k_dsa * inp_attn_dsa = build_attn_inp_k_dsa();
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_out_ids = final_stage ? build_inp_out_ids() : nullptr;
 
     // Difference vs Deepseek 3.2: shared indexer layers reuse the top_k from the previous full indexer layers
     // See https://huggingface.co/zai-org/GLM-5.2/blob/main/config.json#L30
     ggml_tensor * prev_top_k = nullptr;
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = first_layer; il < last_layer; ++il) {
         ggml_tensor * inpSA = inpL;
 
         // norm
@@ -487,7 +506,7 @@ llama_model_glm_dsa::graph::graph(const llama_model & model, const llm_graph_par
         }
         // when unmasked nextn embeddings are requested, t_h_nextn must keep all rows,
         // so the early output masking has to be skipped (it is applied after the final norm instead)
-        if (il == n_layer - 1 && inp_out_ids && (!cparams.embeddings_nextn || cparams.embeddings_nextn_masked)) {
+        if (il == last_layer - 1 && inp_out_ids && (!cparams.embeddings_nextn || cparams.embeddings_nextn_masked)) {
             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -547,6 +566,12 @@ llama_model_glm_dsa::graph::graph(const llama_model & model, const llm_graph_par
         inpL = cur;
     }
     cur = inpL;
+
+    if (!final_stage) {
+        res->t_embd = cur;
+        ggml_build_forward_expand(gf, cur);
+        return;
+    }
 
     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
 
