@@ -225,6 +225,22 @@ llama_test(test-jinja NAME test-jinja-py ARGS -py LABEL python)
 llama_build_and_test(test-chat-auto-parser.cpp WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 llama_build_and_test(test-chat-template.cpp)
 llama_build_and_test(test-tensorrelay-chat-options.cpp)
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if (Python3_Interpreter_FOUND)
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} -c "import numpy"
+        RESULT_VARIABLE LLAMA_GLM_DSA_NUMPY
+        OUTPUT_QUIET ERROR_QUIET)
+    if (LLAMA_GLM_DSA_NUMPY EQUAL 0)
+        set(LLAMA_GLM_DSA_FIXTURES "${CMAKE_CURRENT_BINARY_DIR}/glm-dsa-fixtures")
+        add_test(NAME test-generate-tensorrelay-glm-dsa
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/generate-tensorrelay-glm-dsa.py" "${LLAMA_GLM_DSA_FIXTURES}")
+        set_tests_properties(test-generate-tensorrelay-glm-dsa PROPERTIES FIXTURES_SETUP glm-dsa-fixtures)
+        llama_build_and_test(test-tensorrelay-glm-dsa.cpp ARGS "${LLAMA_GLM_DSA_FIXTURES}")
+        set_tests_properties(test-tensorrelay-glm-dsa PROPERTIES FIXTURES_REQUIRED glm-dsa-fixtures)
+    endif()
+endif()
 llama_build_and_test(test-log.cpp)
 llama_build_and_test(
     test-peg-parser.cpp
