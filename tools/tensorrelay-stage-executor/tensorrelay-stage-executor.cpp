@@ -1842,11 +1842,24 @@ int32_t tr_stage_executor_chat_begin(
     }
 
     const std::string & prompt = chat_params.prompt;
-    const int n_prompt = -llama_tokenize(
-        state->vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()), nullptr, 0, true, true);
-    if (n_prompt <= 0) {
+    if (prompt.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
         return set_error(state, "failed to tokenize rendered prompt", TENSORRELAY_STAGE_EXECUTOR_ERR_INVALID_ARGUMENT);
     }
+    const auto tokenize = [&](llama_token * tokens, int32_t capacity) -> int32_t {
+        try {
+            return llama_tokenize(
+                state->vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()), tokens, capacity, true, true);
+        } catch (...) {
+            // llama_tokenize can throw for an incomplete vocabulary. Treat
+            // that as a failed tokenization without crossing the C ABI.
+            return 0;
+        }
+    };
+    const int32_t probe = tokenize(nullptr, 0);
+    if (probe >= 0 || probe == std::numeric_limits<int32_t>::min()) {
+        return set_error(state, "failed to tokenize rendered prompt", TENSORRELAY_STAGE_EXECUTOR_ERR_INVALID_ARGUMENT);
+    }
+    const int32_t n_prompt = -probe;
 
     std::string state_payload;
     try {
@@ -1880,14 +1893,7 @@ int32_t tr_stage_executor_chat_begin(
 
     static_assert(sizeof(llama_token) == sizeof(int32_t), "llama_token must remain 32-bit for the chat_begin ABI");
     if (fill_tokens) {
-        if (llama_tokenize(
-                state->vocab,
-                prompt.c_str(),
-                static_cast<int32_t>(prompt.size()),
-                reinterpret_cast<llama_token *>(out_tokens_ptr),
-                static_cast<int32_t>(out_tokens_cap),
-                true,
-                true) < 0) {
+        if (tokenize(reinterpret_cast<llama_token *>(out_tokens_ptr), n_prompt) != n_prompt) {
             *out_token_count = 0;
             *out_state_len = 0;
             return set_error(state, "failed to tokenize rendered prompt", TENSORRELAY_STAGE_EXECUTOR_ERR_INVALID_ARGUMENT);

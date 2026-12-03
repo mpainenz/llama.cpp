@@ -140,6 +140,28 @@ def verify(library, root, prefix):
         return transcript
 
 
+def verify_chat_tokenizer_failure(library, root):
+    executor = Executor(library)
+    try:
+        executor.load(root / "full.gguf", 0, 1)
+        # This numeric-token fixture has no SentencePiece byte fallback
+        # vocabulary for the text produced by the default chat template.
+        request = json.dumps({"messages": [{"role": "user", "content": "a b c d e"}]}).encode()
+        tokens = (c.c_int32 * 128)()
+        state = c.create_string_buffer(4096)
+        for token_buffer, state_buffer in ((None, None), (tokens, state)):
+            token_count, state_len = c.c_size_t(1), c.c_size_t(1)
+            rc = library.tr_stage_executor_chat_begin(
+                executor.handle, request, len(request),
+                token_buffer, len(tokens) if token_buffer is not None else 0, c.byref(token_count),
+                state_buffer, len(state) if state_buffer is not None else 0, c.byref(state_len),
+            )
+            assert rc == -1 and (token_count.value, state_len.value) == (0, 0)
+            assert "failed to tokenize rendered prompt" in _last_error(library, executor.handle)
+    finally:
+        executor.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("library", type=Path)
@@ -151,6 +173,8 @@ def main():
     descriptor = library.tr_stage_executor_activation_descriptor_json
     descriptor.argtypes = [c.c_void_p, c.c_int32, c.c_int32, c.c_void_p, c.c_size_t]
     descriptor.restype = c.c_size_t
+
+    verify_chat_tokenizer_failure(library, args.fixture)
 
     for prefix, layout in (("", "explicit mixed"), ("fallback-", "implicit 1M-context")):
         print(f"{layout}: ordinary ABI tokens match split/unsplit:", verify(library, args.fixture, prefix))
