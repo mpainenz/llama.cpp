@@ -9,6 +9,11 @@
 #define LLAMA_MAX_LAYERS  512
 #define LLAMA_MAX_EXPERTS 512 // Qwen3 Next
 
+inline bool llama_glm_dsa_default_indexer_full(uint32_t context_length, uint32_t layer) {
+    // GLM 5/5.1 use full indexers. GLM 5.2 groups four layers after the first two.
+    return context_length < 1048576 || (layer < 78 && (layer < 2 || (layer - 2) % 4 == 0));
+}
+
 enum llama_expert_gating_func_type {
     LLAMA_EXPERT_GATING_FUNC_TYPE_NONE           = 0,
     LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX        = 1,

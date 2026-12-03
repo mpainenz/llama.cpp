@@ -2329,6 +2329,9 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
         case LLM_ARCH_GLM_DSA:
         case LLM_ARCH_DEEPSEEK32:
             {
+                if (arch == LLM_ARCH_GLM_DSA && tensorrelay_stage && params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+                    throw std::runtime_error("TensorRelay GLM-DSA stages do not support MTP contexts");
+                }
                 if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && hparams.n_layer_nextn > 0) {
                     // The NextN/MTP draft head runs dense MLA (no DSA indexer), so the
                     // MTP context uses a plain attention KV cache holding only the
@@ -2361,6 +2364,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         filter_mla = [&](uint32_t il) { return il < hparams.n_layer(); };
                     }
                     llama_kv_cache::layer_filter_cb filter_lid = [&](uint32_t il) { return il < hparams.n_layer() && (arch != LLM_ARCH_GLM_DSA || hparams.is_indexer_full(il)); };
+                    if (arch == LLM_ARCH_GLM_DSA) {
+                        filter_mla = tensorrelay_stage_kv_filter(std::move(filter_mla));
+                        filter_lid = tensorrelay_stage_kv_filter(std::move(filter_lid));
+                    }
 
                     res = new llama_kv_cache_dsa(
                             *this,

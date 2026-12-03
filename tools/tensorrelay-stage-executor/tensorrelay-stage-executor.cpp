@@ -3,6 +3,7 @@
 #include "ggml.h"
 #include "gguf.h"
 #include "llama.h"
+#include "../../src/llama-hparams.h"
 #include "chat.h"
 #include "chat-options.h"
 #include "nlohmann/json.hpp"
@@ -97,6 +98,7 @@ struct tr_stage_metadata {
     std::vector<bool> swa_layers;       // gemma4: per-layer sliding-window flags
     // qwen35 / qwen35moe
     std::vector<bool> recurrent_layers; // per-layer linear-attention (gated delta net) flags
+    std::vector<bool> glm_fresh_indexers;
 };
 
 // Per-slot sampler chain installed via tr_stage_executor_configure_slot_sampler.
@@ -423,6 +425,7 @@ static bool is_supported_architecture(const std::string & architecture) {
         "gemma3n",
         "gemma4",
         "gemma4-assistant",
+        "glm-dsa",
     };
     return supported.find(architecture) != supported.end();
 }
@@ -443,8 +446,72 @@ static bool is_split_graph_execution_architecture(const std::string & architectu
         "qwen35",
         "qwen35moe",
         "gemma4",
+        "glm-dsa",
     };
     return supported.find(architecture) != supported.end();
+}
+
+static bool read_glm_dsa_layout(
+        const gguf_context * ctx, uint32_t n_layer, std::vector<bool> & indexers, std::string & error) {
+    const char * key = "glm-dsa.attention.indexer.types";
+    const int64_t id = gguf_find_key(ctx, key);
+    if (n_layer == 0 || n_layer > LLAMA_MAX_LAYERS) {
+        error = "glm-dsa ordinary decoder layer count is invalid";
+        return false;
+    }
+    if (id < 0) {
+        uint32_t context_length = 0;
+        if (!gguf_u32(ctx, "glm-dsa.context_length", context_length, error)) {
+            return false;
+        }
+        indexers.reserve(n_layer);
+        for (uint32_t il = 0; il < n_layer; ++il) {
+            indexers.push_back(llama_glm_dsa_default_indexer_full(context_length, il));
+        }
+    } else if (gguf_get_kv_type(ctx, id) != GGUF_TYPE_ARRAY || gguf_get_arr_type(ctx, id) != GGUF_TYPE_BOOL ||
+            gguf_get_arr_n(ctx, id) != n_layer || !gguf_optional_layer_flags(ctx, key, n_layer, indexers)) {
+        error = std::string(key) + " must contain one boolean for every ordinary decoder layer";
+        return false;
+    }
+    if (!indexers.front()) {
+        error = "glm-dsa indexer layout must start with a fresh indexer";
+        return false;
+    }
+
+    uint32_t indexer_size = 0;
+    uint32_t rope_size = 0;
+    if (!gguf_u32(ctx, "glm-dsa.attention.indexer.key_length", indexer_size, error) ||
+            !gguf_u32(ctx, "glm-dsa.rope.dimension_count", rope_size, error)) {
+        return false;
+    }
+    if (indexer_size < 64 || (indexer_size & (indexer_size - 1)) != 0 || rope_size != indexer_size / 2) {
+        error = "glm-dsa indexer requires equal rotary and non-rotary halves in a power-of-two head of at least 64";
+        return false;
+    }
+    return true;
+}
+
+static bool check_glm_dsa_indexer_weights(
+        const gguf_context * ctx, const tr_stage_metadata & meta, std::string & error) {
+    const uint32_t last = meta.has_tensorrelay_stage_metadata
+        ? meta.last_layer_exclusive : static_cast<uint32_t>(meta.glm_fresh_indexers.size());
+    if (meta.first_layer >= last || last > meta.glm_fresh_indexers.size()) {
+        // The stage range validator reports invalid metadata.
+        return true;
+    }
+    for (uint32_t il = meta.first_layer; il < last; ++il) {
+        if (!meta.glm_fresh_indexers[il]) {
+            continue;
+        }
+        for (const char * name : {"k_norm", "proj", "attn_k", "attn_q_b"}) {
+            const std::string tensor = "blk." + std::to_string(il) + ".indexer." + name + ".weight";
+            if (gguf_find_tensor(ctx, tensor.c_str()) < 0) {
+                error = "glm-dsa fresh indexer is missing required tensor " + tensor;
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static bool read_stage_metadata(const std::string & shard_path, tr_stage_metadata & out, std::string & error) {
@@ -470,6 +537,9 @@ static bool read_stage_metadata(const std::string & shard_path, tr_stage_metadat
         gguf_optional_u32(ctx.get(), (arch + ".nextn_predict_layers").c_str(), out.nextn_layers);
         // main-pass layer count (NextN/MTP tail blocks are not executed by the executor)
         const uint32_t n_layer = out.block_count > out.nextn_layers ? out.block_count - out.nextn_layers : 0;
+        if (arch == "glm-dsa" && !read_glm_dsa_layout(ctx.get(), n_layer, out.glm_fresh_indexers, error)) {
+            return false;
+        }
         if (arch == "gemma4") {
             gguf_optional_u32(ctx.get(), (arch + ".embedding_length_per_layer_input").c_str(), out.per_layer_embd);
             gguf_optional_u32(ctx.get(), (arch + ".attention.shared_kv_layers").c_str(), out.shared_kv_layers);
@@ -502,7 +572,7 @@ static bool read_stage_metadata(const std::string & shard_path, tr_stage_metadat
 
     out.has_tensorrelay_stage_metadata = gguf_find_key(ctx.get(), "tensorrelay.stage") >= 0;
     if (!out.has_tensorrelay_stage_metadata) {
-        return true;
+        return out.architecture != "glm-dsa" || check_glm_dsa_indexer_weights(ctx.get(), out, error);
     }
 
     if (!gguf_bool(ctx.get(), "tensorrelay.stage", out.stage_marker, error) ||
@@ -512,7 +582,7 @@ static bool read_stage_metadata(const std::string & shard_path, tr_stage_metadat
         !gguf_u32(ctx.get(), "tensorrelay.stage.last_layer_exclusive", out.last_layer_exclusive, error)) {
         return false;
     }
-    return true;
+    return out.architecture != "glm-dsa" || check_glm_dsa_indexer_weights(ctx.get(), out, error);
 }
 
 // Per-model split soundness check for architectures whose graphs are only
@@ -526,6 +596,16 @@ static std::string split_stage_unsound_reason(const tr_stage_metadata & meta) {
 
     if (n_layer == 0 || first >= last) {
         return "stage layer range contains no executable (non-NextN) layers";
+    }
+
+    if (meta.architecture == "glm-dsa") {
+        if (meta.last_layer_exclusive > n_layer || (first == 0) != (meta.stage_index == 0) ||
+                (last == n_layer) != (meta.stage_index + 1 == meta.stage_count)) {
+            return "glm-dsa stage range must cover only ordinary decoder layers";
+        }
+        if (!meta.glm_fresh_indexers[first]) {
+            return "glm-dsa stage must start at a fresh indexer";
+        }
     }
 
     if (meta.architecture == "gemma4") {
@@ -646,6 +726,12 @@ static bool validate_stage_metadata(
         error = "GGUF artifact is missing architecture embedding length metadata";
         return false;
     }
+    if (meta.architecture == "glm-dsa") {
+        error = split_stage_unsound_reason(meta);
+        if (!error.empty()) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -739,7 +825,7 @@ static bool build_capabilities_json(tr_stage_executor_state * state, std::string
         }
         if (!is_split_graph_execution_architecture(state->architecture)) {
             return "native split graph execution currently supports qwen2, qwen2moe, qwen3, qwen3moe,"
-                " qwen35, qwen35moe, and gemma4; architecture "
+                " qwen35, qwen35moe, gemma4, and glm-dsa; architecture "
                 + state->architecture + " is metadata-only in this build";
         }
         if (!state->split_unsound_reason.empty()) {
@@ -1417,6 +1503,8 @@ int32_t tr_stage_executor_load(void * handle, const tr_stage_executor_load_param
             return set_error(state, device_error, TENSORRELAY_STAGE_EXECUTOR_ERR_INVALID_ARGUMENT);
         }
         llama_model_params model_params = llama_model_default_params();
+        // The stage executor exposes only ordinary decoding.
+        model_params.load_mtp = false;
         // These must outlive llama_model_load_from_file: it reads the override
         // patterns (regex strings) and buft list during the load.
         std::vector<std::string> spill_patterns;
