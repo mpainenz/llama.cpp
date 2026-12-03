@@ -59,10 +59,10 @@ for i in range(4):
         tensor(f"blk.{i}.{name}.weight", dims, 1 if name.endswith("norm") else None)
 
 
-def write(name, span=None, stage_index=None, omit=None):
+def write(name, span=None, stage_index=None, omit=None, *, layout=(True, False, True, False), indexer_width=64):
     writer = gguf.GGUFWriter(root / f"{name}.gguf", "glm-dsa")
     writer.add_name("GLM DSA mixed-indexer stage fixture")
-    writer.add_context_length(512)
+    writer.add_context_length(1048576 if layout is None else 512)
     writer.add_embedding_length(32)
     writer.add_block_count(5)
     writer.add_nextn_predict_layers(1)
@@ -83,9 +83,10 @@ def write(name, span=None, stage_index=None, omit=None):
     writer.add_expert_shared_count(1)
     writer.add_leading_dense_block_count(2)
     writer.add_indexer_head_count(2)
-    writer.add_indexer_key_length(64)
+    writer.add_indexer_key_length(indexer_width)
     writer.add_indexer_top_k(2)
-    writer.add_indexer_types([True, False, True, False])
+    if layout is not None:
+        writer.add_indexer_types(list(layout))
     writer.add_tokenizer_model("llama")
     writer.add_token_list(["<unk>", "<s>", "</s>"] + [chr(97 + i) for i in range(21)])
     writer.add_token_scores([0.0] * 24)
@@ -121,3 +122,15 @@ write("last", (2, 4), 1)
 write("shared-cut", (1, 4), 1)
 write("nextn-overrun", (2, 5), 1)
 write("missing-indexer", (2, 4), 1, "blk.2.indexer.attn_k.weight")
+
+write("short-indexer-layout", (2, 4), 1, layout=(True, False, True))
+write("bad-indexer-width", (2, 4), 1, indexer_width=32)
+
+# The implicit 1M-context layout begins with three fresh indexers. This
+# miniature model retains the actual source schedule for its four layers.
+for name in ("k_norm", "proj", "attn_k", "attn_q_b"):
+    tensors[f"blk.1.indexer.{name}.weight"] = tensors[f"blk.0.indexer.{name}.weight"].copy()
+write("fallback-full", layout=None)
+write("fallback-first", (0, 2), 0, layout=None)
+write("fallback-last", (2, 4), 1, layout=None)
+write("fallback-shared-cut", (3, 4), 1, layout=None)

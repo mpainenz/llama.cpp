@@ -239,6 +239,12 @@ if (Python3_Interpreter_FOUND)
         set_tests_properties(test-generate-tensorrelay-glm-dsa PROPERTIES FIXTURES_SETUP glm-dsa-fixtures)
         llama_build_and_test(test-tensorrelay-glm-dsa.cpp ARGS "${LLAMA_GLM_DSA_FIXTURES}")
         set_tests_properties(test-tensorrelay-glm-dsa PROPERTIES FIXTURES_REQUIRED glm-dsa-fixtures)
+        if (LLAMA_BUILD_TOOLS AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+            add_test(NAME test-tensorrelay-glm-dsa-abi
+                COMMAND ${Python3_EXECUTABLE} -E -B "${CMAKE_CURRENT_SOURCE_DIR}/test-tensorrelay-glm-dsa-abi.py"
+                    "$<TARGET_FILE:tensorrelay_stage_executor>" "${LLAMA_GLM_DSA_FIXTURES}")
+            set_tests_properties(test-tensorrelay-glm-dsa-abi PROPERTIES FIXTURES_REQUIRED glm-dsa-fixtures)
+        endif()
     endif()
 endif()
 llama_build_and_test(test-log.cpp)
