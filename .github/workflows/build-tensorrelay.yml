@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       local_linux_trial:
-        description: Validate only the local Linux build without publishing
+        description: Validate only the Linux build without publishing
         type: boolean
         default: false
 
@@ -45,7 +45,7 @@ env:
 jobs:
   linux-vulkan-x64:
     name: Linux Vulkan x64
-    runs-on: ${{ (inputs.local_linux_trial || vars.LLAMA_LOCAL_CI == 'true') && 'llama-linux' || 'ubuntu-22.04' }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +53,6 @@ jobs:
           persist-credentials: false
 
       - name: Install hosted Vulkan SDK
-        if: ${{ !inputs.local_linux_trial && vars.LLAMA_LOCAL_CI != 'true' }}
         run: |
           wget -qO - https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo apt-key add -
           sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
@@ -63,6 +62,7 @@ jobs:
       - name: Verify prepared toolchain
         run: |
           test "$(id -u)" != 0
+          df -B1 "$GITHUB_WORKSPACE"
           cmake --version
           glslc --version
           c++ --version
@@ -82,7 +82,8 @@ jobs:
             -DGGML_CPU_ALL_VARIANTS=ON \
             ${{ env.CMAKE_COMMON }} \
             -DLLAMA_BUILD_TESTS=ON
-          cmake --build build --config Release --target tensorrelay_stage_executor test-tensorrelay-chat-options -j 1
+          /usr/bin/time -v -o "$RUNNER_TEMP/native-build-time.txt" \
+            cmake --build build --config Release --target tensorrelay_stage_executor test-tensorrelay-chat-options -j 1
 
       - name: Test reasoning controls with linked common libraries
         run: ctest --test-dir build -R '^test-tensorrelay-chat-options$' --output-on-failure
@@ -90,7 +91,8 @@ jobs:
       - name: Record memory result
         if: always()
         run: |
-          cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events
+          if [[ -f "$RUNNER_TEMP/native-build-time.txt" ]]; then cat "$RUNNER_TEMP/native-build-time.txt"; fi
+          df -B1 "$GITHUB_WORKSPACE"
 
       - name: Pack artifacts
         run: |
@@ -258,7 +260,7 @@ jobs:
 
   release:
     name: Create Release
-    runs-on: ${{ vars.LLAMA_LOCAL_CI == 'true' && 'llama-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [linux-vulkan-x64, windows-cuda-x64]
     if: github.event_name == 'push'
