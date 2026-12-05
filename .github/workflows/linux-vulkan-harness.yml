@@ -8,8 +8,7 @@ name: Linux Vulkan harness
 # harness_source_sha only after MANIFEST.sha256 matches. That pair of
 # fields proves the vendored harness bytes. It does not record the
 # consumer checkout, and it does not claim the fork SHA was tested.
-# One job, -j 1, shader jobs 1, timeout 230. No package install
-# and no build-cache action. build-tensorrelay.yml is unchanged.
+# The hosted Jammy worker installs the Vulkan SDK before the serial build.
 'on':
   push:
     branches:
@@ -34,7 +33,7 @@ concurrency:
 jobs:
   linux-vulkan:
     name: Linux Vulkan compile and smoke
-    runs-on: llama-linux
+    runs-on: ubuntu-22.04
     timeout-minutes: 230
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +71,13 @@ jobs:
             echo "- harness_source_sha: \`$harness_source_sha\`"
             echo "- proves: vendored harness bytes"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install hosted Vulkan SDK
+        run: |
+          wget -qO - https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo apt-key add -
+          sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
+          sudo apt-get update -y
+          sudo apt-get install -y build-essential mesa-vulkan-drivers vulkan-sdk
 
       - name: Verify prepared toolchain
         run: |
